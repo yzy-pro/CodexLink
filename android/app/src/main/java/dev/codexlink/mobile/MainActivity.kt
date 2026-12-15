@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -21,9 +22,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,15 +85,26 @@ private fun Notice(message: String?) {
 @Composable
 private fun Connect(screen: Screen, connect: (String) -> Unit) {
     var key by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    fun submit() {
+        if (screen.busy || key.isBlank()) return
+        focus.clearFocus()
+        connect(key)
+        key = ""
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 32.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(painterResource(R.drawable.ic_link), null, Modifier.size(60.dp), tint = Color.Unspecified)
-        Spacer(Modifier.height(20.dp))
-        Text("Codex Link", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("在手机上继续电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 30.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!keyboardOpen) {
+            Icon(painterResource(R.drawable.ic_link), null, Modifier.size(60.dp), tint = Color.Unspecified)
+            Spacer(Modifier.height(20.dp))
+            Text("Codex Link", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("在手机上继续电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 30.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp)) {
                 Text("连接电脑", fontWeight = FontWeight.Bold, fontSize = 20.sp)
@@ -102,13 +117,14 @@ private fun Connect(screen: Screen, connect: (String) -> Unit) {
                     key, { key = it }, label = { Text("设备令牌") },
                     singleLine = true, enabled = !screen.busy, shape = RoundedCornerShape(14.dp),
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Notice(screen.notice)
                 Spacer(Modifier.height(16.dp))
                 Button(
-                    onClick = { connect(key); key = "" }, enabled = !screen.busy && key.isNotBlank(),
+                    onClick = { submit() }, enabled = !screen.busy && key.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)
                 ) { Text(if (screen.busy) "正在连接…" else "连接并查看对话") }
             }
