@@ -1,0 +1,27 @@
+[project]
+name = "codexlink-bridge"
+version = "0.2.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "websockets>=15,<19"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "httpx2>=2.18,<3", "ruff>=0.11,<1"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--disable-plugin-autoload"
+
+[tool.ruff]
+line-length = 100
+
+[build-system]
+requires = ["uv_build>=0.9.4,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "codexlink"
+
+[project.scripts]
+codexlink = "codexlink.__main__:main"
+codexlink-view = "codexlink.viewer:main"

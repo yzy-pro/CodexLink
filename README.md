@@ -1,0 +1,32 @@
+# Codex Link · Codex 互联
+
+Android 访问电脑上原有 Codex 对话的个人项目。当前可运行 **Ubuntu 桌面适配器、Bridge 本机预览版和只读命令行客户端**。尚无 Android APK、私网入口或后台常驻服务。
+
+## 在 Ubuntu 上试用
+
+需要 Python 3.12、uv、当前用户的桌面 Codex。无需输入模型密钥。退出用 Ctrl+C。
+从仓库根目录开始。请从桌面复制你要授权的对话链接，取最后的 UUID，勿将其提交到仓库。
+
+```bash
+cd bridge
+uv sync --frozen
+read -rp 'Thread UUID: ' TID
+uv run --frozen codexlink doctor --thread "$TID"
+uv run --frozen codexlink init-token  # 仅首次执行
+uv run --frozen codexlink serve --thread "$TID"
+```
+
+另开终端查看同步状态，需显示本机对话正文时加 `--show-text`；只看当前快照加 `--once`。
+
+```bash
+cd bridge
+read -rp 'Thread UUID: ' TID
+uv run --frozen codexlink-view --thread "$TID"
+```
+
+- 服务只绑定 127.0.0.1:8765，禁止直接转发到公网。标记为 `desktop_running` 仅表示观察到同用户的内置 App Server 进程，不保证目标会话已加载。
+- 多个会话可重复传入 `--thread`。默认拒绝发送。确需写入时，另加 `--send-to 同一UUID`，仅接受执行中会话。只有你确认目标窗口已加载时才可额外指定 `--allow-loaded-idle`，此时也接受上一轮已完成的会话。不会自动恢复历史会话。真实发送可能产生模型费用，且沿用桌面权限。
+- 预览版为单设备随机令牌，保存在 `~/.local/state/codexlink/device.token` (0600)。不要分享文件、令牌或含正文的终端截图。停止服务后移走旧令牌并重新初始化可撤销旧凭证。消息经官方 queue 参数传入，同机能查看进程参数的程序可能短暂看到文字，勿发送密钥。
+- `deliveries.sqlite` 只保存客户端 ID、会话 ID、消息摘要与回执。请勿在有待核对消息时清理。丢失投递记录后不能再保证去重。
+
+[进度与测试边界](docs/progress.md) · [协议](protocol/v1.md) · [测试](docs/testing.md) · [设计原案](docs/design-v1.md) · [需求](docs/requirements.md) · [架构](docs/architecture.md)
