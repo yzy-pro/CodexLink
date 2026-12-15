@@ -26,3 +26,16 @@ Android 从 android/ 运行 `./gradlew testDebugUnitTest lintDebug assembleDebug
 2. Queue 连点发送，Mock calls 只增 1，回执为已入队，顶部仍为已完成。断网时不能发送，恢复后检查草稿。
 3. Lost receipt 模拟已入队但 HTTP 返回 503。强停并重开应用，保持模拟服务不退出，重新连接后查询回执。应能确认入队，Mock calls 不再增加。不可据此声称模型已执行。
 4. 联调结束执行 `adb -s 目标设备 reverse --remove tcp:8765`，Ctrl+C 停止模拟服务。模拟服务退出会删除临时账本。
+
+## 反向同步与局域网合成联调
+
+- 在 bridge/ 下启动 `uv run --frozen python ../tools/android_demo.py --desktop-update`。按前文 USB 方法连接，进入 Reader 后约 6 秒，电脑替身会追加一条用户输入和一条回复。保持服务开启，强停应用再连接，应恰好显示一份相同历史，不应有手机发送。
+- 真机扫码测试：确认电脑和手机在同一个可信局域网，改用下列命令（不需要 adb 转发，不输入 USB 令牌）：
+
+```bash
+read -rp 'Private IPv4: ' LAN
+uv run --frozen python ../tools/android_demo.py --lan "$LAN" --desktop-update
+```
+
+- 用应用扫描电脑显示的二维码。Reader 用于反向更新，Queue 用于手动连点防重，Blocked 用于拒发。模拟 503 的 Lost receipt 仅在 USB 模式开放。测试后在终端按 Ctrl+C 关闭服务。重新配对必须重新生成二维码。
+- 负例：拒绝重复或过期票据、HTTP 换票、非私网地址和错误证书指纹。不得使用真实凭证制作图片，不得提交测试截图或可用的二维码。

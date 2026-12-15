@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.channels.awaitClose
@@ -19,6 +20,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -27,9 +29,15 @@ import okio.BufferedSink
 internal class AccessDenied : IOException()
 internal class BadProtocol : IOException()
 
-internal class Bridge(private val token: String) {
+internal class Bridge private constructor(
+    private val token: String, private val origin: String, private val client: OkHttpClient
+) {
+    constructor(token: String) : this(token, "http://127.0.0.1:8765", base)
+
+    val wireless get() = origin.startsWith("https://")
+
     companion object {
-        private val client = OkHttpClient.Builder()
+        private val base = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
             // USB reverse can outlive the HTTP server's idle timeout. Never reuse stale sockets.
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
@@ -40,10 +48,19 @@ internal class Bridge(private val token: String) {
             .readTimeout(10, TimeUnit.SECONDS)
             .pingInterval(12, TimeUnit.SECONDS)
             .build()
+
+        suspend fun pair(invite: Invitation): Bridge {
+            val client = invite.client(base)
+            val temporary = Bridge(invite.ticket, invite.origin, client)
+            val request = temporary.request("pair").newBuilder().post(ByteArray(0).toRequestBody()).build()
+            val session = temporary.execute(request, 200) { wire.decodeFromString<Session>(it) }
+            if (!session.token.matches(Invitation.secret) || session.token == invite.ticket) throw BadProtocol()
+            return Bridge(session.token, invite.origin, client)
+        }
     }
 
     private fun request(path: String) = Request.Builder()
-        .url("http://127.0.0.1:8765/api/v1/$path")
+        .url("$origin/api/v1/$path")
         .header("Authorization", "Bearer $token")
         .build()
 
@@ -87,7 +104,7 @@ internal class Bridge(private val token: String) {
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                result.resumeWithException(IOException())
+                result.resumeWithException(if (e is SSLException) SSLException("TLS") else IOException())
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -118,7 +135,7 @@ internal class Bridge(private val token: String) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                close(failure(response?.code))
+                close(if (t is SSLException) SSLException("TLS") else failure(response?.code))
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

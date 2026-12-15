@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 
 data class Screen(
     val connected: Boolean = false,
+    val wireless: Boolean = false,
     val busy: Boolean = false,
     val threads: List<ThreadInfo> = emptyList(),
     val chat: Window? = null,
@@ -130,6 +131,32 @@ class LinkModel(application: Application) : AndroidViewModel(application) {
         list()
     }
 
+    fun pair(raw: String) {
+        if (current.value.busy || current.value.connected) return
+        val invite = try {
+            Invitation.parse(raw)
+        } catch (_: IllegalArgumentException) {
+            current.value = Screen(notice = "不是有效的 Codex Link 私网配对码")
+            return
+        }
+        current.value = Screen(busy = true, wireless = true)
+        work = viewModelScope.launch {
+            try {
+                val api = Bridge.pair(invite)
+                bridge = api
+                current.value = Screen(connected = true, wireless = true, threads = api.threads())
+            } catch (_: DeliveryError) {
+                disconnect("配对码已失效或已被使用，请在电脑上重新生成")
+            } catch (_: javax.net.ssl.SSLException) {
+                disconnect("无法验证电脑证书，请确认电脑和配对码")
+            } catch (_: IOException) {
+                disconnect("配对失败，请检查同一局域网和电脑服务，重新生成配对码")
+            } catch (_: java.security.GeneralSecurityException) {
+                disconnect("无法建立安全连接")
+            }
+        }
+    }
+
     fun disconnect(reason: String? = null) {
         older?.cancel()
         work?.cancel()
@@ -147,13 +174,13 @@ class LinkModel(application: Application) : AndroidViewModel(application) {
         work = viewModelScope.launch {
             try {
                 val rows = api.threads()
-                current.value = Screen(connected = true, threads = rows, drafts = current.value.drafts)
+                current.value = Screen(connected = true, wireless = api.wireless, threads = rows, drafts = current.value.drafts)
             } catch (_: AccessDenied) {
                 disconnect("访问被拒绝，请检查令牌和电脑端授权")
             } catch (_: BadProtocol) {
                 disconnect("无法识别 Bridge 返回的对话列表")
             } catch (_: IOException) {
-                current.value = current.value.copy(busy = false, notice = "连接失败，请检查 Bridge 和 USB 转发")
+                current.value = current.value.copy(busy = false, notice = if (api.wireless) "请检查局域网连接和电脑服务" else "连接失败，请检查 Bridge 和 USB 转发")
             }
         }
     }
@@ -194,6 +221,9 @@ class LinkModel(application: Application) : AndroidViewModel(application) {
                         first = false
                         backoff = 1000L
                     }
+                } catch (_: javax.net.ssl.SSLException) {
+                    disconnect("安全连接已失效，请在电脑上重新生成配对码")
+                    return@launch
                 } catch (_: AccessDenied) {
                     disconnect("会话不可访问，请检查设备和对话授权")
                     return@launch

@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -35,6 +36,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.journeyapps.barcodescanner.CaptureActivity
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+
+class PairScanner : CaptureActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        super.onCreate(savedInstanceState)
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +79,7 @@ private fun LinkApp(model: LinkModel = viewModel()) {
             when {
                 chat != null -> Conversation(screen, chat, model)
                 screen.connected -> Library(screen, model)
-                else -> Connect(screen, model::connect)
+                else -> Connect(screen, model)
             }
         }
     }
@@ -83,14 +94,17 @@ private fun Notice(message: String?) {
 }
 
 @Composable
-private fun Connect(screen: Screen, connect: (String) -> Unit) {
+private fun Connect(screen: Screen, model: LinkModel) {
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(model::pair)
+    }
     var key by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     fun submit() {
         if (screen.busy || key.isBlank()) return
         focus.clearFocus()
-        connect(key)
+        model.connect(key)
         key = ""
     }
 
@@ -102,12 +116,26 @@ private fun Connect(screen: Screen, connect: (String) -> Unit) {
             Icon(painterResource(R.drawable.ic_link), null, Modifier.size(60.dp), tint = Color.Unspecified)
             Spacer(Modifier.height(20.dp))
             Text("Codex Link", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-            Text("在手机上继续电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 30.dp),
+            Text("在手机上继续电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 18.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(
+                onClick = {
+                    key = ""
+                    scanner.launch(ScanOptions().setCaptureActivity(PairScanner::class.java)
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setOrientationLocked(false).setBeepEnabled(false)
+                        .setPrompt("只扫描自己电脑上的 Codex Link 配对码"))
+                },
+                enabled = !screen.busy,
+                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(54.dp)
+            ) { Text(if (screen.wireless && screen.busy) "正在安全配对…" else "扫码连接电脑") }
+            Text("同一局域网 · 仅扫描自己电脑显示的配对码",
+                Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodySmall)
         }
+        Notice(screen.notice)
         Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp)) {
-                Text("连接电脑", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text("USB 连接", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 Text("通过 USB 连接已启动 Bridge 的电脑，并在电脑终端执行：",
                     modifier = Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
                 Text("adb reverse tcp:8765 tcp:8765", fontFamily = FontFamily.Monospace,
@@ -121,12 +149,11 @@ private fun Connect(screen: Screen, connect: (String) -> Unit) {
                     keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Notice(screen.notice)
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = { submit() }, enabled = !screen.busy && key.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)
-                ) { Text(if (screen.busy) "正在连接…" else "连接并查看对话") }
+                ) { Text(if (screen.busy && !screen.wireless) "正在连接…" else "连接并查看对话") }
             }
         }
         Text("默认只读 · 仅经电脑授权可发送。设备令牌只保存在内存中。",
@@ -140,7 +167,7 @@ private fun ColumnScope.Library(screen: Screen, model: LinkModel) {
     var query by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
         Icon(painterResource(R.drawable.ic_link), null, Modifier.size(32.dp), tint = Color.Unspecified)
-        Text("  Codex Link", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(if (screen.wireless) "  Codex Link · 安全连接" else "  Codex Link · USB", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         TextButton(onClick = { model.disconnect() }) { Text("断开连接") }
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 12.dp)) {

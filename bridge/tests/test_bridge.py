@@ -287,3 +287,65 @@ def test_reference_client_window():
     assert list(view.rows.values()) == second["messages"]
     view.apply(event(None, first))
     assert list(view.rows.values()) == first["messages"]
+
+
+def test_pair_ticket_is_single_use_and_not_an_api_token(source, ledger):
+    from codexlink.pairing import paired_app
+
+    app, ticket = paired_app(source, ledger)
+    headers = {"Authorization": f"Bearer {ticket}"}
+    path = "/api/v1/pair"
+    with TestClient(app, base_url="https://testserver") as api:
+        assert api.post(path).status_code == 401
+        assert api.post(path, headers=HEADERS).status_code == 401
+        assert api.get(HISTORY, headers=headers).status_code == 401
+        with (
+            pytest.raises(WebSocketDisconnect),
+            api.websocket_connect(BASE + "/events", headers=headers),
+        ):
+            pass
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: api.post(path, headers=headers), range(2)))
+        assert sorted(r.status_code for r in responses) == [200, 401]
+        response = next(r for r in responses if r.status_code == 200)
+        assert response.headers["cache-control"] == "no-store"
+        token = response.json()["token"]
+        assert token != ticket and len(token) == 43
+        assert api.post(path, headers=headers).status_code == 401
+        session = {"Authorization": f"Bearer {token}"}
+        assert api.get(HISTORY, headers=session).status_code == 200
+        assert api.get(f"/api/v1/threads/{OTHER}", headers=session).status_code == 404
+        with api.websocket_connect(BASE + "/events", headers=session) as ws:
+            assert ws.receive_json()["type"] == "thread.snapshot"
+
+
+def test_expired_or_cleartext_pair_fails(source, ledger):
+    from codexlink.pairing import paired_app
+
+    now = [0.0]
+    app, ticket = paired_app(source, ledger, clock=lambda: now[0])
+    headers = {"Authorization": f"Bearer {ticket}"}
+    with TestClient(app) as api:
+        assert api.post("/api/v1/pair", headers=headers).status_code == 401
+    now[0] = 120.0
+    with TestClient(app, base_url="https://testserver") as api:
+        assert api.post("/api/v1/pair", headers=headers).status_code == 401
+
+
+def test_private_bind_and_ephemeral_certificate(tmp_path):
+    from codexlink.pairing import certificate, private_host
+
+    for addr in ("", "::1", "localhost", "0.0.0.0", "127.0.0.1", "203.0.113.1", "169.254.1.2"):
+        with pytest.raises(ValueError):
+            private_host(addr)
+    for octets in [(10, 0, 0, 1), (172, 31, 0, 1), (192, 168, 0, 1)]:
+        host = ".".join(map(str, octets))
+        assert private_host(host) == host
+    cert, key, digest = certificate(tmp_path, host)
+    assert len(digest) == 64 and key.stat().st_mode & 0o077 == 0
+    subprocess.run(
+        ["openssl", "x509", "-in", str(cert), "-checkip", host, "-noout"],
+        check=True,
+        capture_output=True,
+    )
+    assert certificate(tmp_path, host)[2] != digest

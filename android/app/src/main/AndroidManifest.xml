@@ -3,6 +3,8 @@
     <application android:label="Codex Link" android:icon="@drawable/ic_link"
         android:allowBackup="false" android:networkSecurityConfig="@xml/network_security"
         android:theme="@style/Theme.CodexLink">
+        <activity android:name=".PairScanner" android:exported="false"
+            android:theme="@style/zxing_CaptureTheme" />
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
