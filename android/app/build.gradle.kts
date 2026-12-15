@@ -13,8 +13,8 @@ android {
         applicationId = "dev.codexlink.mobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.4.0-preview"
+        versionCode = 2
+        versionName = "0.4.1-preview"
     }
     buildFeatures { compose = true }
     compileOptions {

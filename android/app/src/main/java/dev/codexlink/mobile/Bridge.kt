@@ -11,13 +11,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 
 internal class AccessDenied : IOException()
 internal class BadProtocol : IOException()
@@ -26,6 +31,9 @@ internal class Bridge(private val token: String) {
     companion object {
         private val client = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
+            // USB reverse can outlive the HTTP server's idle timeout. Never reuse stale sockets.
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -54,8 +62,28 @@ internal class Bridge(private val token: String) {
     suspend fun history(id: String, before: Long): HistoryPage =
         get("threads/$id/messages?before=$before&limit=50") { wire.decodeFromString(it) }
 
-    private suspend fun <T> get(path: String, parse: (String) -> T): T = suspendCancellableCoroutine { result ->
-        val call = client.newCall(request(path))
+    suspend fun send(id: String, submission: Submission): Receipt {
+        val bytes = wire.encodeToString(submission).encodeToByteArray()
+        val body = object : RequestBody() {
+            override fun contentType() = "application/json; charset=utf-8".toMediaType()
+            override fun contentLength() = bytes.size.toLong()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+        }
+        val post = request("threads/$id/messages").newBuilder().post(body).build()
+        return execute(post, 202) { wire.decodeFromString(it) }
+    }
+
+    suspend fun receipt(id: String, clientId: String): Receipt =
+        execute(request("threads/$id/deliveries/$clientId"), 200) { wire.decodeFromString(it) }
+
+    private suspend fun <T> get(path: String, parse: (String) -> T): T =
+        execute(request(path), null, parse)
+
+    private suspend fun <T> execute(
+        request: Request, expected: Int?, parse: (String) -> T
+    ): T = suspendCancellableCoroutine { result ->
+        val call = client.newCall(request)
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -65,6 +93,7 @@ internal class Bridge(private val token: String) {
             override fun onResponse(call: Call, response: Response) {
                 val rows = try {
                     response.use {
+                        if (expected != null && it.code != expected) throw DeliveryError(it.code)
                         if (!it.isSuccessful) throw failure(it.code)
                         val body = it.body?.string() ?: throw BadProtocol()
                         parse(body)

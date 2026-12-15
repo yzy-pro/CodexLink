@@ -12,7 +12,8 @@ data class ThreadInfo(
     val title: String,
     val project: String,
     val status: String = "unknown",
-    val pending: Int = 0
+    val pending: Int = 0,
+    @SerialName("write_scope") val writeScope: Boolean = false
 )
 
 @Serializable
@@ -83,7 +84,7 @@ data class Window(
         }
         for (message in frame.messages) rows[message.id] = message
         return Window(
-            frame.thread.copy(status = frame.status, pending = frame.pending),
+            frame.thread.copy(status = frame.status, pending = frame.pending, writeScope = thread.writeScope),
             frame.revision, rows.values.sortedBy { it.ordinal },
             if (pinned) before else frame.before, pinned
         )

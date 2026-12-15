@@ -1,9 +1,11 @@
 package dev.codexlink.mobile
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,15 +19,83 @@ data class Screen(
     val chat: Window? = null,
     val notice: String? = null,
     val loadingHistory: Boolean = false,
-    val historyError: Boolean = false
-)
+    val historyError: Boolean = false,
+    val drafts: Map<String, Draft> = emptyMap()
+) {
+    val online get() = chat?.revision != null && notice == null && !busy
+}
 
-class LinkModel : ViewModel() {
+class LinkModel(application: Application) : AndroidViewModel(application) {
     private val current = MutableStateFlow(Screen())
     val state = current.asStateFlow()
     private var bridge: Bridge? = null
     private var work: Job? = null
     private var older: Job? = null
+
+    private val pending = PendingStore(application)
+    private var deliveries = SupervisorJob(viewModelScope.coroutineContext[Job])
+
+    private fun put(id: String, draft: Draft) {
+        val state = current.value
+        current.value = state.copy(drafts = state.drafts + (id to draft))
+    }
+
+    fun edit(id: String, text: String) {
+        val state = current.value
+        val thread = state.chat?.thread ?: return
+        if (thread.id == id && thread.writeScope && state.drafts[id]?.editable == true) {
+            put(id, Draft(text))
+        }
+    }
+
+    fun send(id: String) = deliver(id, query = false)
+    fun checkReceipt(id: String) = deliver(id, query = true)
+
+    private fun deliver(id: String, query: Boolean) {
+        val api = bridge ?: return
+        val state = current.value
+        val thread = state.chat?.thread ?: return
+        if (thread.id != id || !state.online) return
+        val draft = state.drafts[id] ?: return
+        val next = (if (query) draft.check() else draft.start(thread.writeScope, state.online)) ?: return
+        val clientId = requireNotNull(next.clientId)
+        put(id, next)
+        // Navigation cancels the live window, not a submission already in flight.
+        viewModelScope.launch(deliveries) {
+            if (!query && !pending.save(id, clientId)) {
+                put(id, Draft(next.text, Phase.STORAGE))
+                return@launch
+            }
+            val result = try {
+                val receipt = if (query) api.receipt(id, clientId)
+                    else api.send(id, Submission(clientId, next.text))
+                next.result(receipt)
+            } catch (e: DeliveryError) {
+                if (e.status == 401 || (!query && e.status == 404)) {
+                    disconnect("访问被拒绝，请检查令牌和电脑端授权")
+                    return@launch
+                }
+                next.result(null, e.status)
+            } catch (_: IOException) {
+                next.result(null)
+            }
+            if (result.clientId == null && !pending.save(id, null)) {
+                put(id, next.copy(phase = Phase.UNKNOWN))
+            } else {
+                put(id, result)
+            }
+        }
+    }
+
+    fun acknowledge(id: String, clientId: String) {
+        val state = current.value
+        val draft = state.drafts[id] ?: return
+        if (state.chat?.thread?.id != id || draft.clientId != clientId) return
+        put(id, draft.check() ?: return)
+        viewModelScope.launch(deliveries) {
+            put(id, if (pending.save(id, null)) Draft() else draft)
+        }
+    }
 
     fun loadOlder() {
         val api = bridge ?: return
@@ -63,6 +133,8 @@ class LinkModel : ViewModel() {
     fun disconnect(reason: String? = null) {
         older?.cancel()
         work?.cancel()
+        deliveries.cancel()
+        deliveries = SupervisorJob(viewModelScope.coroutineContext[Job])
         bridge = null
         current.value = Screen(notice = reason)
     }
@@ -75,7 +147,7 @@ class LinkModel : ViewModel() {
         work = viewModelScope.launch {
             try {
                 val rows = api.threads()
-                current.value = Screen(connected = true, threads = rows)
+                current.value = Screen(connected = true, threads = rows, drafts = current.value.drafts)
             } catch (_: AccessDenied) {
                 disconnect("访问被拒绝，请检查令牌和电脑端授权")
             } catch (_: BadProtocol) {
@@ -90,12 +162,24 @@ class LinkModel : ViewModel() {
         val api = bridge ?: return
         older?.cancel()
         work?.cancel()
+        if (thread.id !in current.value.drafts) {
+            viewModelScope.launch(deliveries) {
+                val restored = pending.load(thread.id)
+                if (thread.id !in current.value.drafts) put(thread.id, restored)
+            }
+        }
         current.value = current.value.copy(chat = Window(thread), notice = null, busy = true)
         work = viewModelScope.launch {
             var backoff = 1000L
             while (isActive) {
                 var first = true
                 try {
+                    // The WebSocket summary omits write_scope. Refresh it on reconnect.
+                    if (current.value.notice != null) {
+                        val refreshed = api.threads().firstOrNull { it.id == thread.id } ?: throw AccessDenied()
+                        val latest = current.value
+                        current.value = latest.copy(chat = latest.chat?.copy(thread = refreshed))
+                    }
                     api.frames(thread.id).collect { frame ->
                         val reset = frame.type == "thread.snapshot"
                         require(!first || reset)

@@ -62,7 +62,7 @@ private fun LinkApp(model: LinkModel = viewModel()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
             val chat = screen.chat
             when {
-                chat != null -> Conversation(screen, chat, model::list, model::loadOlder)
+                chat != null -> Conversation(screen, chat, model)
                 screen.connected -> Library(screen, model)
                 else -> Connect(screen, model::connect)
             }
@@ -88,7 +88,7 @@ private fun Connect(screen: Screen, connect: (String) -> Unit) {
         Icon(painterResource(R.drawable.ic_link), null, Modifier.size(60.dp), tint = Color.Unspecified)
         Spacer(Modifier.height(20.dp))
         Text("Codex Link", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("在手机上查看电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 30.dp),
+        Text("在手机上继续电脑里的对话", modifier = Modifier.padding(top = 6.dp, bottom = 30.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp)) {
@@ -113,7 +113,7 @@ private fun Connect(screen: Screen, connect: (String) -> Unit) {
                 ) { Text(if (screen.busy) "正在连接…" else "连接并查看对话") }
             }
         }
-        Text("只读预览 · 令牌仅保留在内存中，不是模型 API Key。",
+        Text("默认只读 · 仅经电脑授权可发送。设备令牌只保存在内存中。",
             modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -158,7 +158,7 @@ private fun ColumnScope.Library(screen: Screen, model: LinkModel) {
                         Text(thread.title.ifBlank { "无标题对话" }, maxLines = 2,
                             overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(10.dp))
-                        Text(thread.statusText(), color = MaterialTheme.colorScheme.primary,
+                        Text(thread.statusText() + if (thread.writeScope) " · 可发送" else " · 只读", color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -168,17 +168,17 @@ private fun ColumnScope.Library(screen: Screen, model: LinkModel) {
 }
 
 @Composable
-private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> Unit, older: () -> Unit) {
+private fun ColumnScope.Conversation(screen: Screen, chat: Window, model: LinkModel) {
     val list = rememberLazyListState()
     Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = back) { Text("返回") }
+        TextButton(onClick = model::list) { Text("返回") }
         Column(Modifier.weight(1f)) {
             Text(chat.thread.title.ifBlank { "无标题对话" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold)
             Text(chat.thread.statusText(), color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall)
         }
-        Text("只读", style = MaterialTheme.typography.labelMedium,
+        Text(if (chat.thread.writeScope) "可发送" else "只读", style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp))
                 .padding(10.dp, 5.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
     }
@@ -202,7 +202,7 @@ private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> U
         }
         if (chat.before != null) item {
             TextButton(
-                onClick = older, modifier = Modifier.fillMaxWidth(),
+                onClick = model::loadOlder, modifier = Modifier.fillMaxWidth(),
                 enabled = !screen.loadingHistory && screen.notice == null
             ) {
                 Text(when {
@@ -212,5 +212,65 @@ private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> U
                 })
             }
         }
+    }
+    val draft = screen.drafts[chat.thread.id]
+    if (draft != null && (chat.thread.writeScope || draft.clientId != null)) {
+        Composer(chat.thread, draft, screen.online, model)
+    }
+}
+
+@Composable
+private fun Composer(thread: ThreadInfo, draft: Draft, online: Boolean, model: LinkModel) {
+    val id = thread.id
+    val label = when (draft.phase) {
+        Phase.READY -> null
+        Phase.SENDING -> "发送中…"
+        Phase.CHECKING -> "正在核对…"
+        Phase.UNKNOWN -> "投递待确认，请查询回执或核对电脑对话。"
+        Phase.QUEUED -> "已入队 · 不代表已开始执行"
+        Phase.BLOCKED -> "电脑禁止发送，请检查授权和对话状态。"
+        Phase.INVALID -> "消息未通过校验，请修改后再发送。"
+        Phase.STORAGE -> "无法保存投递标识，已停止发送。请检查存储并重新连接。"
+    }
+    HorizontalDivider()
+    if (label != null) {
+        Text(label, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+            color = if (draft.phase == Phase.QUEUED) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (draft.phase == Phase.UNKNOWN && draft.clientId != null) {
+        var confirm by remember(id, draft.clientId) { mutableStateOf(false) }
+        Row {
+            TextButton(onClick = { model.checkReceipt(id) }, enabled = online) { Text("查询回执") }
+            TextButton(onClick = { confirm = true }) { Text("已在电脑核对") }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("结束核对？") },
+            text = { Text("仅清除本机的草稿和待查标识，不会取消或重发消息。请先确认电脑端结果。") },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; model.acknowledge(id, draft.clientId) }) {
+                    Text("清除记录")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("返回") } }
+        )
+    }
+    if (!thread.writeScope) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            draft.text, { model.edit(id, it) }, readOnly = !draft.editable,
+            modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp),
+            placeholder = { Text(if (draft.editable) "输入消息" else "等待投递确认") },
+            maxLines = 4, isError = draft.text.isNotEmpty() && !draft.valid
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = { model.send(id) }, enabled = online && draft.editable && draft.valid) {
+            Text("发送")
+        }
+    }
+    if (draft.text.isNotEmpty() && !draft.valid) {
+        Text("请填写 1–8192 个字符，不能仅含空白或包含空字符。", color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
     }
 }

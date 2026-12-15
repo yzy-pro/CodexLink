@@ -17,3 +17,12 @@ uv run --frozen python ../tools/codex_link_probe.py
 Android 从 android/ 运行 `./gradlew testDebugUnitTest lintDebug assembleDebug`。连通性验证先使用合成数据、临时令牌与 adb reverse，不得用生产凭证驱动测试。先检查快照，触发同一条目更新和排队数量变更，再停止并重启测试服务，确认同一会话重新加载，不重复渲染。
 
 公开提交前先明确暂存文件，检查 `git diff --cached`，再在根目录执行 `python3 tools/check_public.py`。此脚本检查暂存快照及 Gradle Wrapper 哈希，不能替代人工检查。不要提交 APK 或本机安装日志。
+
+## Android 合成投递联调
+
+使用专用测试设备或模拟器。先确认没有占用同一转发的真实连接。在 bridge/ 下运行 `uv run --frozen python ../tools/android_demo.py`，另开终端执行 `adb -s 目标设备 reverse tcp:8765 tcp:18765`。仅在此隔离服务输入 42 个大写 X，不使用真实凭证或正文。模拟服务只监听本机，使用真实 HTTP、WebSocket、临时投递账本和内存桌面替身，不执行桌面命令。
+
+1. Reader 无输入框。Blocked 发送被拒后保留草稿，Mock calls 仍为 0。切换对话检查草稿互不影响。
+2. Queue 连点发送，Mock calls 只增 1，回执为已入队，顶部仍为已完成。断网时不能发送，恢复后检查草稿。
+3. Lost receipt 模拟已入队但 HTTP 返回 503。强停并重开应用，保持模拟服务不退出，重新连接后查询回执。应能确认入队，Mock calls 不再增加。不可据此声称模型已执行。
+4. 联调结束执行 `adb -s 目标设备 reverse --remove tcp:8765`，Ctrl+C 停止模拟服务。模拟服务退出会删除临时账本。
