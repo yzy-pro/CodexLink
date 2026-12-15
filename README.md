@@ -1,6 +1,8 @@
 # Codex Link · Codex 互联
 
-Android 访问电脑上原有 Codex 对话的个人项目。当前可运行 **Ubuntu 桌面适配器、Bridge 本机预览版和只读命令行客户端**。尚无 Android APK、私网入口或后台常驻服务。
+Android 访问电脑上原有 Codex 对话的个人项目。当前可运行 **Ubuntu Bridge、命令行观察器和 Android 只读预览客户端**。Android 通过 USB 端口转发访问本机，不开放公网服务。
+
+[Android 构建与连接](android/README.md) · [协议说明](protocol/v1.md)
 
 ## 在 Ubuntu 上试用
 
