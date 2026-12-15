@@ -15,7 +15,9 @@ data class Screen(
     val busy: Boolean = false,
     val threads: List<ThreadInfo> = emptyList(),
     val chat: Window? = null,
-    val notice: String? = null
+    val notice: String? = null,
+    val loadingHistory: Boolean = false,
+    val historyError: Boolean = false
 )
 
 class LinkModel : ViewModel() {
@@ -23,6 +25,30 @@ class LinkModel : ViewModel() {
     val state = current.asStateFlow()
     private var bridge: Bridge? = null
     private var work: Job? = null
+    private var older: Job? = null
+
+    fun loadOlder() {
+        val api = bridge ?: return
+        val screen = current.value
+        val chat = screen.chat ?: return
+        val cursor = chat.before ?: return
+        if (screen.loadingHistory || screen.notice != null) return
+        current.value = screen.copy(chat = chat.copy(paging = true), loadingHistory = true, historyError = false)
+        older = viewModelScope.launch {
+            try {
+                val page = api.history(chat.thread.id, cursor)
+                val latest = current.value
+                val merged = latest.chat?.prepend(cursor, page) ?: return@launch
+                current.value = latest.copy(chat = merged, loadingHistory = false)
+            } catch (_: AccessDenied) {
+                disconnect("会话访问权限已变更")
+            } catch (_: IOException) {
+                current.value = current.value.copy(loadingHistory = false, historyError = true)
+            } catch (_: IllegalArgumentException) {
+                current.value = current.value.copy(loadingHistory = false, historyError = true)
+            }
+        }
+    }
 
     fun connect(token: String) {
         val key = token.trim()
@@ -35,6 +61,7 @@ class LinkModel : ViewModel() {
     }
 
     fun disconnect(reason: String? = null) {
+        older?.cancel()
         work?.cancel()
         bridge = null
         current.value = Screen(notice = reason)
@@ -42,8 +69,9 @@ class LinkModel : ViewModel() {
 
     fun list() {
         val api = bridge ?: return
+        older?.cancel()
         work?.cancel()
-        current.value = current.value.copy(busy = true, chat = null, notice = null)
+        current.value = current.value.copy(busy = true, chat = null, notice = null, loadingHistory = false, historyError = false)
         work = viewModelScope.launch {
             try {
                 val rows = api.threads()
@@ -60,16 +88,26 @@ class LinkModel : ViewModel() {
 
     fun open(thread: ThreadInfo) {
         val api = bridge ?: return
+        older?.cancel()
         work?.cancel()
         current.value = current.value.copy(chat = Window(thread), notice = null, busy = true)
         work = viewModelScope.launch {
             var backoff = 1000L
             while (isActive) {
-                var window = Window(thread)
+                var first = true
                 try {
                     api.frames(thread.id).collect { frame ->
-                        window = window.apply(frame)
-                        current.value = current.value.copy(chat = window, notice = null, busy = false)
+                        val reset = frame.type == "thread.snapshot"
+                        require(!first || reset)
+                        if (reset) older?.cancel()
+                        val latest = current.value
+                        val window = requireNotNull(latest.chat).apply(frame)
+                        current.value = latest.copy(
+                            chat = window, notice = null, busy = false,
+                            loadingHistory = !reset && latest.loadingHistory,
+                            historyError = !reset && latest.historyError
+                        )
+                        first = false
                         backoff = 1000L
                     }
                 } catch (_: AccessDenied) {

@@ -62,7 +62,7 @@ private fun LinkApp(model: LinkModel = viewModel()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
             val chat = screen.chat
             when {
-                chat != null -> Conversation(screen, chat, model::list)
+                chat != null -> Conversation(screen, chat, model::list, model::loadOlder)
                 screen.connected -> Library(screen, model)
                 else -> Connect(screen, model::connect)
             }
@@ -168,7 +168,7 @@ private fun ColumnScope.Library(screen: Screen, model: LinkModel) {
 }
 
 @Composable
-private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> Unit) {
+private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> Unit, older: () -> Unit) {
     val list = rememberLazyListState()
     Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = back) { Text("返回") }
@@ -200,6 +200,17 @@ private fun ColumnScope.Conversation(screen: Screen, chat: Window, back: () -> U
                 }
             }
         }
-        if (chat.before != null) item { Text("当前显示最近 50 条消息", style = MaterialTheme.typography.bodySmall) }
+        if (chat.before != null) item {
+            TextButton(
+                onClick = older, modifier = Modifier.fillMaxWidth(),
+                enabled = !screen.loadingHistory && screen.notice == null
+            ) {
+                Text(when {
+                    screen.loadingHistory -> "加载中…"
+                    screen.historyError -> "加载失败，点此重试"
+                    else -> "加载更早消息"
+                })
+            }
+        }
     }
 }

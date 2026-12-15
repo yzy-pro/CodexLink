@@ -44,8 +44,18 @@ internal class Bridge(private val token: String) {
         else -> IOException()
     }
 
-    suspend fun threads(): List<ThreadInfo> = suspendCancellableCoroutine { result ->
-        val call = client.newCall(request("threads"))
+    suspend fun threads(): List<ThreadInfo> = get("threads") { body ->
+        wire.decodeFromString<List<ThreadInfo>>(body).also { data ->
+            require(data.all { row -> UUID.fromString(row.id).toString() == row.id })
+            require(data.distinctBy { row -> row.id }.size == data.size)
+        }
+    }
+
+    suspend fun history(id: String, before: Long): HistoryPage =
+        get("threads/$id/messages?before=$before&limit=50") { wire.decodeFromString(it) }
+
+    private suspend fun <T> get(path: String, parse: (String) -> T): T = suspendCancellableCoroutine { result ->
+        val call = client.newCall(request(path))
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -57,10 +67,7 @@ internal class Bridge(private val token: String) {
                     response.use {
                         if (!it.isSuccessful) throw failure(it.code)
                         val body = it.body?.string() ?: throw BadProtocol()
-                        wire.decodeFromString<List<ThreadInfo>>(body).also { data ->
-                            require(data.all { row -> UUID.fromString(row.id).toString() == row.id })
-                            require(data.distinctBy { row -> row.id }.size == data.size)
-                        }
+                        parse(body)
                     }
                 } catch (e: Exception) {
                     result.resumeWithException(if (e is IOException) e else BadProtocol())

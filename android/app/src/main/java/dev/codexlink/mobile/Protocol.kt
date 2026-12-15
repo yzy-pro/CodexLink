@@ -37,12 +37,26 @@ data class Frame(
     val before: Long? = null
 )
 
+@Serializable
+data class HistoryPage(val thread: ThreadInfo, val messages: List<Message>, val before: Long? = null)
+
 data class Window(
     val thread: ThreadInfo,
     val revision: String? = null,
     val messages: List<Message> = emptyList(),
-    val before: Long? = null
+    val before: Long? = null,
+    val paging: Boolean = false
 ) {
+    fun prepend(cursor: Long, page: HistoryPage): Window {
+        require(page.thread.id == thread.id && cursor == before)
+        require(page.before == null || (page.before >= 0 && page.before < cursor &&
+            page.before == page.messages.minOfOrNull { it.ordinal }))
+        require(page.messages.all { it.ordinal in 0 until cursor })
+        // A delayed REST response must never overwrite the more recent WebSocket state.
+        val rows = (page.messages + messages).associateBy { it.id }.values.sortedBy { it.ordinal }
+        return copy(messages = rows, before = page.before, paging = true)
+    }
+
     fun apply(frame: Frame): Window {
         require(frame.thread.id == thread.id && frame.revision.isNotBlank())
         val rows = when (frame.type) {
@@ -53,11 +67,25 @@ data class Window(
             }
             else -> throw IllegalArgumentException("Unsupported event")
         }
-        frame.removed.forEach { rows.remove(it) }
+        val pinned = paging && frame.type == "thread.updated" && frame.before != null
+        if (pinned) {
+            // Entries older than the live window have rolled into loaded history.
+            val boundary = requireNotNull(frame.before)
+            frame.removed.forEach { id ->
+                if ((rows[id]?.ordinal ?: boundary) >= boundary) rows.remove(id)
+            }
+        } else {
+            if (frame.type == "thread.updated" && paging) {
+                // A shrinking window no longer covers a stable boundary. Resync instead.
+                throw IllegalArgumentException("History window changed")
+            }
+            frame.removed.forEach { rows.remove(it) }
+        }
         for (message in frame.messages) rows[message.id] = message
         return Window(
             frame.thread.copy(status = frame.status, pending = frame.pending),
-            frame.revision, rows.values.sortedBy { it.ordinal }, frame.before
+            frame.revision, rows.values.sortedBy { it.ordinal },
+            if (pinned) before else frame.before, pinned
         )
     }
 }

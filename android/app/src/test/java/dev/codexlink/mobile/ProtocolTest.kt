@@ -46,4 +46,32 @@ class ProtocolTest {
         }""")
         assertEquals("你好", Window(thread).apply(event).messages.single().text)
     }
+
+    @Test fun delayedHistoryDoesNotRewindLiveState() {
+        val initial = Window(thread).apply(first.copy(before = 1)).copy(paging = true)
+        val live = initial.apply(update.copy(before = 2))
+        val page = HistoryPage(thread, listOf(old.copy(id = "start", ordinal = 0)))
+        val full = live.prepend(1, page)
+        assertEquals(listOf("start", "a", "b"), full.messages.map { it.id })
+        assertEquals("Complete", full.messages.last().text)
+        assertEquals("已完成 · 排队 1", full.thread.statusText())
+        assertEquals("s2", full.revision)
+        assertEquals(null, full.before)
+        assertEquals(listOf(old, reply), full.apply(first).messages)
+    }
+
+    @Test fun rejectStalePageAndWrongThread() {
+        val initial = Window(thread).apply(first.copy(before = 1))
+        val page = HistoryPage(thread, emptyList())
+        assertThrows(IllegalArgumentException::class.java) { initial.prepend(2, page) }
+        assertThrows(IllegalArgumentException::class.java) {
+            initial.prepend(1, page.copy(thread = thread.copy(id = "different")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            initial.prepend(1, page.copy(messages = listOf(old)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            initial.prepend(1, page.copy(before = 1))
+        }
+    }
 }
