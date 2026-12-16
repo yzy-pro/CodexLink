@@ -52,3 +52,12 @@ uv run --frozen python ../tools/android_demo.py --lan "$LAN" --desktop-update
 4. 每项必须只有一次消息 POST。在账本去重前统计请求，即使相同提交被账本合并也会判失败。错误项目、观察期中断、超时或额外提交均不能通过。三项完成后服务自动退出，按前文撤销转发。
 
 此测试观察服务收到的请求，不测量断网时未到达服务的尝试，也不能证明更长时间、应用重启或实际 Wi-Fi / 移动网络切换的行为。
+
+## Tailscale 移动数据验收（0.5.1 只读预览）
+
+先让 Ubuntu 和 Android 加入同一个你控制的 Tailscale 网络，在该网络的访问策略中只允许要测试的手机访问电脑的 TCP 18765。不要启用 Funnel、路由器端口转发、子网通告、出口节点或 Tailscale SSH；不需要更改系统防火墙。电脑必须用 Linux 的默认 TUN 接口 `tailscale0`，且普通用户可以绑定该接口；失败时不要用公网地址或其他接口替代。
+
+1. 用 0.5.1 或更新版 CodexLink。先断开 USB，关闭手机 Wi-Fi，启用移动数据，确认 Tailscale 仍已连接。
+2. 在 bridge/ 的私密交互终端运行 `uv run --frozen python ../tools/android_demo.py --tailnet --desktop-update`。手机扫码，打开 Reader。核对只有只读会话、没有输入框；快照之后应自动出现两条合成消息。
+3. 临时关闭手机 Tailscale，确认同步中断；打开后观察自动恢复。服务退出后确认手机不能继续读取，重新配对需要新码。不要记录或分享有效二维码。验证完成后在电脑按 Ctrl+C。
+4. 单测与替身只验证参数、接口绑定、证书及配对规则，不能用它们替代移动数据真机结果。不需要真实 Codex 会话或模型调用。

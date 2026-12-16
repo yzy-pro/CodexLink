@@ -129,7 +129,7 @@ private fun Connect(screen: Screen, model: LinkModel) {
                 enabled = !screen.busy,
                 shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text(if (screen.wireless && screen.busy) "正在安全配对…" else "扫码连接电脑") }
-            Text("同一局域网 · 仅扫描自己电脑显示的配对码",
+            Text("局域网或 Tailscale · 仅扫描自己电脑显示的配对码",
                 Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodySmall)
         }
         Notice(screen.notice)

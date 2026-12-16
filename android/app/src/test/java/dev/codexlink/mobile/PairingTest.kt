@@ -33,6 +33,30 @@ class PairingTest {
         }
     }
 
+    private fun tailnetCode(vararg octets: Int) =
+        fixture.replace("CL1", "CLT1").replace(host, octets.joinToString("."))
+
+    @Test fun tailnetCodeAcceptsOnlyOverlayAddress() {
+        for (second in listOf(64, 72, 127)) {
+            val addr = listOf(100, second, 2, 9).joinToString(".")
+            assertEquals("https://$addr:8765", Invitation.parse(tailnetCode(100, second, 2, 9)).origin)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Invitation.parse(fixture.replace(host, listOf(100, 72, 2, 9).joinToString(".")))
+        }
+    }
+
+    @Test fun tailnetCodeRejectsReservedAndOffOverlayEndpoints() {
+        for (bad in listOf(tailnetCode(100, 63, 2, 9), tailnetCode(100, 128, 2, 9),
+            tailnetCode(100, 100, 0, 9), tailnetCode(100, 100, 100, 100),
+            tailnetCode(100, 115, 92, 1), tailnetCode(100, 115, 93, 254),
+            tailnetCode(100, 101, 102, 103),
+            tailnetCode(192, 168, 1, 2), tailnetCode(203, 0, 113, 9),
+            tailnetCode(100, 72, 2, 9).replace(":8765:", ":80:"))) {
+            assertThrows(IllegalArgumentException::class.java) { Invitation.parse(bad) }
+        }
+    }
+
     @Test fun requireServerCertificate() {
         assertThrows(CertificateException::class.java) {
             LeafTrust(pin).checkServerTrusted(emptyArray(), "EC")

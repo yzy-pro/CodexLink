@@ -150,7 +150,7 @@ class LinkModel(application: Application) : AndroidViewModel(application) {
             } catch (_: javax.net.ssl.SSLException) {
                 disconnect("无法验证电脑证书，请确认电脑和配对码")
             } catch (_: IOException) {
-                disconnect("配对失败，请检查同一局域网和电脑服务，重新生成配对码")
+                disconnect("配对失败，请检查局域网或 Tailscale，以及电脑服务，然后重新生成配对码")
             } catch (_: java.security.GeneralSecurityException) {
                 disconnect("无法建立安全连接")
             }
@@ -180,7 +180,7 @@ class LinkModel(application: Application) : AndroidViewModel(application) {
             } catch (_: BadProtocol) {
                 disconnect("无法识别 Bridge 返回的对话列表")
             } catch (_: IOException) {
-                current.value = current.value.copy(busy = false, notice = if (api.wireless) "请检查局域网连接和电脑服务" else "连接失败，请检查 Bridge 和 USB 转发")
+                current.value = current.value.copy(busy = false, notice = if (api.wireless) "请检查局域网或 Tailscale，以及电脑服务" else "连接失败，请检查 Bridge 和 USB 转发")
             }
         }
     }

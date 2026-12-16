@@ -28,6 +28,15 @@ PRIVATE = tuple(
 )
 
 
+TAILNET = ipaddress.ip_network((0x64400000, 10))
+# Tailscale internal ranges and the tshello example address are not node targets.
+TAILNET_RESERVED = tuple(
+    ipaddress.ip_network((address, prefix))
+    for address, prefix in ((0x64640000, 24), (0x64646400, 24), (0x64735C00, 23), (0x64656667, 32))
+)
+TAILNET_INTERFACE = b"tailscale0\0"
+
+
 def private_host(value: str) -> str:
     address = ipaddress.IPv4Address(value)
     if not any(address in block for block in PRIVATE):
@@ -35,7 +44,31 @@ def private_host(value: str) -> str:
     return str(address)
 
 
-def certificate(directory, host):
+def tailnet_host(value: str) -> str:
+    address = ipaddress.IPv4Address(value)
+    if address not in TAILNET or any(address in block for block in TAILNET_RESERVED):
+        raise ValueError("requires a Tailscale node IPv4 address")
+    return str(address)
+
+
+def local_tailnet_host():
+    probe = subprocess.run(
+        ["tailscale", "ip", "-4"], check=True, capture_output=True, text=True, timeout=5
+    )
+    # A single address is required; no DNS, explicit CGNAT input or alternate interface.
+    return tailnet_host(probe.stdout.strip())
+
+
+def bind_paired(sock, host, port, *, tailnet):
+    if tailnet:
+        # Pin ingress to the Linux TUN. Address-only binding can accept traffic on other NICs.
+        if not hasattr(socket, "SO_BINDTODEVICE"):
+            raise ValueError("tailnet pairing requires the Linux TUN interface")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, TAILNET_INTERFACE)
+    sock.bind((host, port))
+
+
+def certificate(directory, host, *, tailnet=False):
     """Return the temporary cert, private key and SHA-256 fingerprint of the DER leaf."""
     cert, key = directory / "server.crt", directory / "server.key"
     subprocess.run(
@@ -54,7 +87,7 @@ def certificate(directory, host):
             "-subj",
             "/CN=CodexLink",
             "-addext",
-            f"subjectAltName=IP:{private_host(host)}",
+            f"subjectAltName=IP:{(tailnet_host if tailnet else private_host)(host)}",
             "-addext",
             "basicConstraints=critical,CA:FALSE",
             "-addext",
@@ -98,14 +131,19 @@ def paired_app(desktop, ledger, *, clock=time.monotonic):
     return app, ticket
 
 
-def serve_paired(desktop, ledger, host, port):
-    host = private_host(host)
+def serve_paired(desktop, ledger, host, port, *, tailnet=False):
     if not 1024 <= port <= 65535 or not sys.stdout.isatty():
         raise ValueError("pair requires a private terminal and a non-privileged port")
+    if tailnet:
+        if host is not None or desktop.writable:
+            raise ValueError("tailnet preview requires auto-discovery and read-only scope")
+        host = local_tailnet_host()
+    else:
+        host = private_host(host)
     with TemporaryDirectory() as tmp, socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host, port))
-        cert, key, fingerprint = certificate(Path(tmp), host)
+        bind_paired(sock, host, port, tailnet=tailnet)
+        cert, key, fingerprint = certificate(Path(tmp), host, tailnet=tailnet)
         app, ticket = paired_app(desktop, ledger)
         config = uvicorn.Config(
             app,
@@ -118,7 +156,8 @@ def serve_paired(desktop, ledger, host, port):
             log_level="warning",
         )
         qr = qrcode.QRCode(border=4)
-        qr.add_data(f"CL1:{host}:{port}:{fingerprint}:{ticket}")
+        prefix = "CLT1" if tailnet else "CL1"
+        qr.add_data(f"{prefix}:{host}:{port}:{fingerprint}:{ticket}")
         print("仅用自己的手机扫码 · 120 秒内有效一次 · Ctrl+C 结束会话")
         qr.print_ascii(tty=True)
         uvicorn.Server(config).run(sockets=[sock])

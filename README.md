@@ -31,6 +31,18 @@ uv run --frozen codexlink pair --lan "$LAN" --thread "$TID"
 
 在手机点「扫码连接电脑」，只扫本机私密终端里的二维码。**不要分享、截屏或录制配对码。** 票据两分钟内一次有效。默认只读，发送限制与 USB 一致。电脑端 Ctrl+C 退出并撤销访问，下次重新运行扫码。不要做路由端口转发或关闭防火墙。详情见[配对边界](protocol/v1.md)。
 
+### 改用 Tailscale 跨网扫码（0.5.1 只读预览）
+
+两端先加入自己控制的同一 Tailscale 网络，手机使用 0.5.1 或更新版。Bridge 只会绑定 Ubuntu 上 `tailscale0` 的本机 Tailscale IPv4；不能手填地址，不会回退到其他接口。先按[合成验收步骤](docs/testing.md)用移动数据测试，不需要真实对话。
+
+```bash
+cd bridge
+read -rp 'Thread UUID: ' TID
+uv run --frozen codexlink pair --tailnet --port 18765 --thread "$TID"
+```
+
+该模式只读，不接受 `--send-to`。只在私密终端配对，电脑按 Ctrl+C 撤销本次访问。通过 Tailscale 访问策略限制到指定设备和端口，不要用 Funnel 或公网转发。
+
 ### USB 命令行观察器
 
 另开终端查看同步状态，需显示本机对话正文时加 `--show-text`；只看当前快照加 `--once`。

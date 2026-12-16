@@ -1,4 +1,4 @@
-"""USB by default; private TLS requires an explicit address and a fresh ticket."""
+"""USB by default; optional private TLS uses an approved network and a fresh ticket."""
 
 import argparse
 import json
@@ -19,10 +19,14 @@ def main():
     cli.add_argument("--send-to", action="append", type=UUID, default=[])
     cli.add_argument("--allow-loaded-idle", action="store_true")
     cli.add_argument("--port", type=int, default=8765)
-    cli.add_argument("--lan", metavar="PRIVATE_IPV4")
+    network = cli.add_mutually_exclusive_group()
+    network.add_argument("--lan", metavar="PRIVATE_IPV4")
+    network.add_argument("--tailnet", action="store_true", help="Tailscale read-only IPv4 preview")
     args = cli.parse_args()
-    if (args.command == "pair") != (args.lan is not None):
-        cli.error("pair requires --lan PRIVATE_IPV4; other commands reject --lan")
+    if (args.command == "pair") != (args.lan is not None or args.tailnet):
+        cli.error("pair requires --lan PRIVATE_IPV4 or --tailnet; other commands reject both")
+    if args.tailnet and (args.send_to or args.allow_loaded_idle):
+        cli.error("--tailnet is read-only in this preview")
     home = Path(os.getenv("CODEX_HOME", Path.home() / ".codex"))
     desktop = Desktop(home, args.thread, writable=args.send_to, idle=args.allow_loaded_idle)
     if args.command == "doctor":
@@ -60,8 +64,19 @@ def main():
         from .pairing import serve_paired
 
         try:
-            serve_paired(desktop, Ledger(state / "deliveries.sqlite"), args.lan, args.port)
+            serve_paired(
+                desktop,
+                Ledger(state / "deliveries.sqlite"),
+                args.lan,
+                args.port,
+                tailnet=args.tailnet,
+            )
         except (OSError, ValueError, subprocess.SubprocessError):
+            if args.tailnet:
+                cli.error(
+                    "tailnet pairing unavailable: check Tailscale IPv4, tailscale0, "
+                    "private terminal, port and OpenSSL"
+                )
             cli.error("pairing unavailable: check private IPv4, terminal, port and OpenSSL")
         return
     if not secret.is_file() or secret.is_symlink() or stat.S_IMODE(secret.stat().st_mode) != 0o600:

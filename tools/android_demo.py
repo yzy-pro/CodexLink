@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -198,6 +199,7 @@ def main():
     parser.add_argument("--desktop-update", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lan", metavar="PRIVATE_IPV4")
+    mode.add_argument("--tailnet", action="store_true", help="Tailscale read-only demo")
     mode.add_argument(
         "--check-reconnect",
         action="store_true",
@@ -207,12 +209,18 @@ def main():
     with TemporaryDirectory() as tmp, patch("codexlink.api.runtime_info", return_value={}):
         desktop = Demo(args.desktop_update)
         ledger = Ledger(Path(tmp) / "demo.sqlite")
-        if args.lan:
+        if args.lan or args.tailnet:
             from codexlink.pairing import serve_paired
 
             desktop.allowed.pop(LOST)
             desktop.writable.remove(LOST)
-            serve_paired(desktop, ledger, args.lan, 18765)
+            if args.tailnet:
+                desktop.allowed = {READ_ONLY: desktop.allowed[READ_ONLY]}
+                desktop.writable.clear()
+            try:
+                serve_paired(desktop, ledger, args.lan, 18765, tailnet=args.tailnet)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                parser.error("cannot start private pairing; check network, terminal and port")
             return
         app = create_app(desktop, ledger, "X" * 42, idle=0.4)
 
