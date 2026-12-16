@@ -1,6 +1,8 @@
 """Offline Android fixture: synthetic sessions only, no desktop access or model calls."""
 
 import argparse
+import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -98,10 +100,109 @@ class Demo:
         return str(uuid4())
 
 
+# Order matters: a late duplicate from an earlier scenario must fail the whole run.
+CASES = {BLOCKED: (403, 0), NORMAL: (202, 1), LOST: (503, 1)}
+
+
+class ReconnectCheck:
+    """Count attempts before ledger deduplication; never inspect headers or message bodies."""
+
+    def __init__(self, app, desktop):
+        self.app = app
+        self.desktop = desktop
+        self.posts = {}
+        self.live = set()
+        self.refreshed = False
+        self.tid = None
+        self.failed = False
+        self.stop_at = 0.0
+        self.recovered = False
+        self.restart = False
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        base = f"/api/v1/threads/{self.tid}"
+        post = scope.get("method") == "POST" and path != "/api/v1/pair"
+        stream = scope["type"] == "websocket" and path == base + "/events"
+        if post:
+            if path != base + "/messages" or not self.live or self.tid in self.posts:
+                self.failed = True
+            self.posts[self.tid] = None
+
+        async def observe(message):
+            await send(message)
+            if message["type"] == "http.response.start":
+                if post:
+                    self.posts[self.tid] = message["status"]
+                    self.stop_at = monotonic() + 1
+                elif path == "/api/v1/threads" and message["status"] == 200:
+                    self.refreshed = True
+            if (
+                stream
+                and message["type"] == "websocket.send"
+                and json.loads(message["text"])["type"] == "thread.snapshot"
+            ):
+                self.live.add(observe)
+                if self.restart and self.refreshed and not self.recovered:
+                    self.recovered = True
+                    self.stop_at = monotonic() + 18
+
+        try:
+            await self.app(scope, receive, observe)
+        finally:
+            if observe in self.live and self.recovered and monotonic() < self.stop_at:
+                self.failed = True
+            self.live.discard(observe)
+
+    def valid(self):
+        status, count = CASES[self.tid]
+        return (
+            not self.failed
+            and self.posts.get(self.tid) == status
+            and self.desktop.count[self.tid] == count
+        )
+
+    async def run(self, **options):
+        config = uvicorn.Config(self, access_log=False, log_level="warning", **options)
+        for self.tid in CASES:
+            name = self.desktop.allowed[self.tid]
+            self.recovered = False
+            print(f"{name}: send once, then hands off", flush=True)
+            for self.restart in (False, True):
+                self.refreshed = False
+                self.stop_at = monotonic() + (45 if self.restart else 120)
+                server = uvicorn.Server(config)
+                task = asyncio.create_task(server.serve())
+                try:
+                    while not task.done() and not self.failed and monotonic() < self.stop_at:
+                        await asyncio.sleep(0.1)
+                    ok = self.valid() and bool(self.live) and not task.done()
+                finally:
+                    server.should_exit = True
+                    await task
+                if not ok or not self.valid() or (self.restart and not self.recovered):
+                    raise SystemExit(f"{name}: FAIL (timeout, disconnect or unexpected delivery)")
+                if not self.restart:
+                    print(f"{name}: offline 4s", flush=True)
+                    await asyncio.sleep(4)
+                else:
+                    print(
+                        f"{name}: PASS status={self.posts[self.tid]} posts=1 "
+                        f"calls={self.desktop.count[self.tid]} quiet=18s",
+                        flush=True,
+                    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--desktop-update", action="store_true")
-    parser.add_argument("--lan", metavar="PRIVATE_IPV4")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lan", metavar="PRIVATE_IPV4")
+    mode.add_argument(
+        "--check-reconnect",
+        action="store_true",
+        help="loopback only: verify no resend after reconnect",
+    )
     args = parser.parse_args()
     with TemporaryDirectory() as tmp, patch("codexlink.api.runtime_info", return_value={}):
         desktop = Demo(args.desktop_update)
@@ -127,6 +228,9 @@ def main():
                 return Response(status_code=503)
             return response
 
+        if args.check_reconnect:
+            asyncio.run(ReconnectCheck(app, desktop).run(host="127.0.0.1", port=18765))
+            return
         uvicorn.run(app, host="127.0.0.1", port=18765, access_log=False, log_level="warning")
 
 
